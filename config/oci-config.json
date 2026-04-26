@@ -1,0 +1,8 @@
+{
+  "tenancy": "REPLACE_WITH_OCI_TENANCY_OCID",
+  "user": "REPLACE_WITH_OCI_USER_OCID",
+  "compartment": "REPLACE_WITH_OCI_COMPARTMENT_OCID",
+  "fingerprint": "REPLACE_WITH_OCI_KEY_FINGERPRINT",
+  "key_file": "REPLACE_WITH_PATH_TO_OCI_KEY_FILE",
+  "region": "ap-batam-1"
+}

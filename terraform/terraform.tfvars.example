@@ -1,0 +1,6 @@
+aws_region          = "ap-southeast-1"
+project_name        = "multicloud-dashboard"
+instance_type       = "t3.micro"
+key_pair_name       = "your-ec2-keypair"
+allowed_cidr_blocks = ["0.0.0.0/0"]
+backend_port        = 3000

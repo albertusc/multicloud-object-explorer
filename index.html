@@ -1,0 +1,1100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Interactive Multi-Cloud File Explorer</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script src="https://sdk.amazonaws.com/js/aws-sdk-2.1093.0.min.js"></script>
+    <!-- OCI SDK is not available via CDN, we'll handle OCI differently with our demo mode -->
+    <style>
+        :root {
+            --bg: #11151f;
+            --bg-soft: #161b26;
+            --panel: #1a2030;
+            --panel-2: #20283b;
+            --text: #e6edf8;
+            --text-soft: #9aa8c2;
+            --border: #2b3550;
+            --accent: #5b7cfa;
+            --accent-2: #47b6ff;
+            --danger: #ef5350;
+            --success: #4caf50;
+            --shadow-dark: #0a0e16;
+            --shadow-light: #232c41;
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            scroll-behavior: smooth;
+            background:
+                radial-gradient(circle at 10% 10%, #1a2235 0%, transparent 38%),
+                radial-gradient(circle at 90% 20%, #20203a 0%, transparent 32%),
+                var(--bg);
+            color: var(--text);
+            min-height: 100vh;
+        }
+
+        .bg-gray-50, .bg-gray-100, .bg-white { background-color: var(--panel) !important; }
+        .text-gray-900, .text-gray-800, .text-gray-700, .text-gray-600, .text-gray-500 { color: var(--text-soft) !important; }
+        .text-white { color: var(--text) !important; }
+        .border, .border-r { border-color: var(--border) !important; }
+
+        .btn {
+            padding: 0.6rem 1rem;
+            border-radius: 12px;
+            font-weight: 600;
+            transition: all 0.25s ease;
+            cursor: pointer;
+            border: 1px solid var(--border);
+            box-shadow: 6px 6px 12px var(--shadow-dark), -6px -6px 12px var(--shadow-light);
+        }
+        .btn:hover { transform: translateY(-1px); }
+        .btn:active { box-shadow: inset 4px 4px 8px var(--shadow-dark), inset -4px -4px 8px var(--shadow-light); transform: translateY(0); }
+        .btn-primary { background: linear-gradient(145deg, #3f5de0, #6384ff); color: #f4f7ff; }
+        .btn-primary:hover { background: linear-gradient(145deg, #3550ca, #5575ef); }
+        .btn-secondary { background: var(--panel-2); color: var(--text); }
+        .btn-secondary:hover { background: #26304a; }
+        .btn-danger { background: linear-gradient(145deg, #ce3e44, #f05861); color: #fff; }
+        .btn-danger:hover { background: linear-gradient(145deg, #bd343a, #de4f57); }
+        .btn-warning { background: linear-gradient(145deg, #d88a20, #f8ad3c); color: #fff; }
+        .btn-warning:hover { background: linear-gradient(145deg, #c27c1d, #e59e37); }
+        .btn-info { background: linear-gradient(145deg, #2592d4, #47b8f5); color: #fff; }
+        .btn-info:hover { background: linear-gradient(145deg, #1d7fb8, #3ba6df); }
+
+        input, select, textarea {
+            background: var(--bg-soft) !important;
+            color: var(--text) !important;
+            border: 1px solid var(--border) !important;
+            box-shadow: inset 2px 2px 6px var(--shadow-dark), inset -2px -2px 6px rgba(40, 50, 73, 0.45);
+        }
+        input::placeholder, textarea::placeholder { color: #8290ab; }
+
+        .cloud-card {
+            transition: all 0.3s ease;
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            box-shadow: 10px 10px 20px var(--shadow-dark), -8px -8px 16px var(--shadow-light);
+        }
+        .cloud-card:hover {
+            transform: translateY(-4px);
+            box-shadow: 12px 12px 24px #090d15, -8px -8px 18px #28314a;
+        }
+
+        .bucket-item { border-left: 4px solid transparent; }
+        .bucket-item:hover { border-left-color: var(--accent-2); background-color: #25304a; }
+        .hover\:bg-gray-200:hover, .hover\:bg-gray-300:hover { background-color: #25304a !important; }
+
+        .object-list { max-height: calc(100vh - 20rem); overflow-y: auto; }
+
+        #toast {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            background-color: #1f2638;
+            color: var(--text);
+            padding: 1rem;
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            transform: translateY(200%);
+            transition: transform 0.5s ease-in-out;
+            z-index: 100;
+            box-shadow: 8px 8px 18px var(--shadow-dark), -6px -6px 12px var(--shadow-light);
+        }
+        #toast.show { transform: translateY(0); }
+
+        #modal-backdrop { position: fixed; inset: 0; background-color: rgba(8, 11, 18, 0.74); z-index: 50; }
+        .modal {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 60;
+            border: 1px solid var(--border);
+            background: var(--panel) !important;
+            color: var(--text);
+            box-shadow: 12px 12px 24px var(--shadow-dark), -8px -8px 16px var(--shadow-light);
+        }
+
+        #file-explorer {
+            position: fixed;
+            inset: 0;
+            z-index: 40;
+            background-color: #151b29;
+            transform: translateX(100%);
+            transition: transform 0.3s ease-in-out;
+        }
+        #file-explorer.open { transform: translateX(0); }
+
+        #console-output {
+            height: 200px;
+            overflow-y: auto;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            background-color: #0d1320;
+            color: #dae8ff;
+            padding: 1rem;
+            border-radius: 0 0 10px 10px;
+            margin-top: 0;
+            transition: height 0.3s ease;
+            border: 1px solid var(--border);
+            border-top: none;
+        }
+        #console-output.expanded { height: 500px; }
+        #console-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background-color: #111827;
+            padding: 0.6rem 1rem;
+            border-radius: 10px 10px 0 0;
+            cursor: pointer;
+            border: 1px solid var(--border);
+        }
+        #console-controls { display: flex; gap: 0.5rem; }
+        #console-controls button { background: #1f293d; border: 1px solid var(--border); }
+
+        .bg-red-100 { background-color: rgba(239, 83, 80, 0.18) !important; }
+        .text-red-700, .text-red-500 { color: #ff8c8c !important; }
+        .border-red-500 { border-color: #ff6b6b !important; }
+        .bg-green-100 { background-color: rgba(76, 175, 80, 0.2) !important; }
+        .text-green-700 { color: #79da7d !important; }
+
+        .logo-badge {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 34px;
+            height: 34px;
+            margin-right: 0.6rem;
+            border-radius: 10px;
+            background: #ffffff;
+            border: 1px solid #d9e0ec;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+            flex-shrink: 0;
+        }
+
+        .logo-badge img {
+            width: 20px;
+            height: 20px;
+            object-fit: contain;
+        }
+    </style>
+</head>
+<body class="text-gray-800">
+    <!-- Hidden file input for uploads -->
+    <input type="file" id="file-uploader" class="hidden" />
+
+    <div class="container mx-auto p-4 md:p-8">
+        <header class="text-center mb-10">
+            <h1 class="text-4xl md:text-5xl font-bold text-gray-900">Multi-Cloud Storage Dashboard</h1>
+            <p class="text-lg text-gray-600 mt-2">Manage storage across AWS, OCI, and Cloudflare R2 from one workspace.</p>
+            <p class="text-sm text-gray-500 mt-1">No credentials are prefilled. Load your own config or enter keys manually.</p>
+
+        </header>
+
+        <!-- Credentials Section -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-8 mb-12">
+            <!-- AWS Credentials -->
+            <div class="bg-white p-6 rounded-xl shadow-md cloud-card">
+                <h2 class="text-2xl font-bold mb-4 flex items-center"><span class="logo-badge"><img src="AWS_Logo.svg" alt="AWS Logo"></span>AWS</h2>
+                <input id="aws-access-key" type="text" placeholder="Access Key ID" class="w-full p-2 border rounded mb-2 bg-gray-50" value="">
+                <input id="aws-secret-key" type="password" placeholder="Secret Access Key" class="w-full p-2 border rounded mb-2 bg-gray-50" value="">
+                <input id="aws-region" type="text" placeholder="Region (e.g., ap-southeast-1)" class="w-full p-2 border rounded bg-gray-50" value="ap-southeast-1">
+            </div>
+            <!-- OCI Credentials -->
+            <div class="bg-white p-6 rounded-xl shadow-md cloud-card">
+                <h2 class="text-2xl font-bold mb-4 flex items-center"><span class="logo-badge"><img src="Oracle-Cloud-Logo.jpg" alt="OCI Logo"></span>OCI</h2>
+                <div class="text-red-700 bg-red-100 border-l-4 border-red-500 p-2 text-xs mb-2 rounded">
+                    <p><span class="font-bold">Security Warning:</span> Pasting a private key into a browser is insecure. Only use for local testing.</p>
+                </div>
+                <input id="oci-tenancy-ocid" type="text" placeholder="Tenancy OCID" class="w-full p-2 border rounded mb-2 bg-gray-50 text-xs" value="">
+                <input id="oci-user-ocid" type="text" placeholder="User OCID" class="w-full p-2 border rounded mb-2 bg-gray-50 text-xs" value="">
+                <input id="oci-compartment-ocid" type="text" placeholder="Compartment OCID" class="w-full p-2 border rounded mb-2 bg-gray-50 text-xs" value="">
+                <textarea id="oci-private-key" placeholder="Paste Private Key Content or Path to Config File" class="w-full p-2 border rounded mb-2 h-16 bg-gray-50 text-xs">config/oci-config</textarea>
+                <input id="oci-fingerprint" type="text" placeholder="Key Fingerprint" class="w-full p-2 border rounded mb-2 bg-gray-50 text-xs" value="">
+                <input id="oci-region" type="text" placeholder="Region (e.g., ap-jakarta-1)" class="w-full p-2 border rounded bg-gray-50 text-xs" value="ap-batam-1">
+            </div>
+            <!-- Cloudflare Credentials -->
+            <div class="bg-white p-6 rounded-xl shadow-md cloud-card">
+                <h2 class="text-2xl font-bold mb-4 flex items-center"><span class="logo-badge"><img src="Cloudflare_Logo.png" alt="Cloudflare Logo"></span>Cloudflare</h2>
+                <input id="cf-account-id" type="text" placeholder="Account ID" class="w-full p-2 border rounded mb-2 bg-gray-50" value="">
+                <input id="cf-access-key-id" type="text" placeholder="R2 Access Key ID" class="w-full p-2 border rounded mb-2 bg-gray-50" value="">
+                <input id="cf-secret-access-key" type="password" placeholder="R2 Secret Access Key" class="w-full p-2 border rounded bg-gray-50" value="">
+            </div>
+        </div>
+        
+        <div class="text-center mb-12 flex justify-center gap-4">
+            <button id="load-buckets-btn" class="btn btn-primary font-bold py-3 px-8 rounded-lg shadow-lg transform hover:scale-105 transition-transform">Load All Buckets</button>
+            <button id="open-explorer-btn" class="btn btn-info font-bold py-3 px-8 rounded-lg shadow-lg transform hover:scale-105 transition-transform">Open File Explorer</button>
+        </div>
+        
+
+
+
+        
+        <!-- Console Output -->
+        <div class="mb-8">
+            <div id="console-header">
+                <h3 class="text-xl font-bold flex items-center text-white">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" viewBox="0 0 20 20" fill="currentColor">
+                        <path fill-rule="evenodd" d="M2 5a2 2 0 012-2h12a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V5zm3.293 1.293a1 1 0 011.414 0l3 3a1 1 0 010 1.414l-3 3a1 1 0 01-1.414-1.414L7.586 10 5.293 7.707a1 1 0 010-1.414z" clip-rule="evenodd" />
+                    </svg>
+                    Console Output <span id="console-expand-text" class="text-sm font-normal ml-2">(click to expand)</span>
+                </h3>
+                <div id="console-controls">
+                    <button id="console-clear" class="bg-gray-700 text-white text-xs px-2 py-1 rounded">Clear</button>
+                    <button id="console-copy" class="bg-gray-700 text-white text-xs px-2 py-1 rounded">Copy</button>
+                </div>
+            </div>
+            <div id="console-output" class="text-sm">Welcome to Multi-Cloud Storage Dashboard. Status messages will appear here.</div>
+        </div>
+        
+        <script>
+            // Make console output expandable
+            document.getElementById('console-header').addEventListener('click', function(e) {
+                // Don't expand if clicking on buttons
+                if (e.target.tagName === 'BUTTON') return;
+                
+                const consoleOutput = document.getElementById('console-output');
+                const expandText = document.getElementById('console-expand-text');
+                
+                if (consoleOutput.classList.contains('expanded')) {
+                    consoleOutput.classList.remove('expanded');
+                    expandText.textContent = '(click to expand)';
+                } else {
+                    consoleOutput.classList.add('expanded');
+                    expandText.textContent = '(click to collapse)';
+                }
+            });
+            
+            // Clear console
+            document.getElementById('console-clear').addEventListener('click', function() {
+                document.getElementById('console-output').innerHTML = 'Console cleared.';
+            });
+            
+            // Copy console content
+            document.getElementById('console-copy').addEventListener('click', function() {
+                const content = document.getElementById('console-output').innerText;
+                navigator.clipboard.writeText(content).then(() => {
+                    this.textContent = 'Copied!';
+                    setTimeout(() => this.textContent = 'Copy', 1000);
+                });
+            });
+        </script>
+
+        <!-- Buckets Display Section -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-8">
+            <!-- AWS Buckets -->
+            <div id="aws-card" class="cloud-card bg-white p-6 rounded-xl shadow-md">
+                <h3 class="text-2xl font-bold mb-4">AWS S3 Buckets</h3>
+                <div id="aws-loader" class="hidden">Loading...</div>
+                <ul id="aws-bucket-list" class="space-y-2"></ul>
+                <div id="aws-object-section" class="mt-4 hidden">
+                    <h4 class="font-semibold mb-2">Objects in Bucket:</h4>
+                    <select id="aws-object-bucket-select" class="w-full p-2 border rounded mb-2"></select>
+                    <ul id="aws-object-list" class="space-y-2"></ul>
+                </div>
+            </div>
+            <!-- OCI Buckets -->
+            <div id="oci-card" class="cloud-card bg-white p-6 rounded-xl shadow-md">
+                <h3 class="text-2xl font-bold mb-4">OCI Object Storage</h3>
+                <div id="oci-loader" class="hidden">Loading...</div>
+                <ul id="oci-bucket-list" class="space-y-2"></ul>
+            </div>
+            <!-- Cloudflare Buckets -->
+            <div id="cf-card" class="cloud-card bg-white p-6 rounded-xl shadow-md">
+                <h3 class="text-2xl font-bold mb-4">Cloudflare R2 Buckets</h3>
+                <div id="cf-loader" class="hidden">Loading...</div>
+                <ul id="cf-bucket-list" class="space-y-2"></ul>
+                <div id="cf-object-section" class="mt-4 hidden">
+                    <h4 class="font-semibold mb-2">Objects in Bucket:</h4>
+                    <select id="cf-object-bucket-select" class="w-full p-2 border rounded mb-2"></select>
+                    <ul id="cf-object-list" class="space-y-2"></ul>
+                </div>
+            </div>
+        </div>
+
+    </div>
+    
+    <!-- File Explorer -->
+    <div id="file-explorer">
+        <div class="flex h-full">
+            <!-- Left Panel: Navigation -->
+            <div class="w-1/3 bg-gray-100 p-4 border-r overflow-y-auto">
+                <div class="flex justify-between items-center mb-4">
+                    <h2 class="text-2xl font-bold">Explorer</h2>
+                    <button id="close-explorer-btn" class="btn btn-secondary">Close</button>
+                </div>
+                <div id="explorer-nav" class="space-y-4"></div>
+            </div>
+            <!-- Right Panel: Content -->
+            <div class="w-2/3 p-6 flex flex-col bg-gray-50">
+                <div id="explorer-header" class="mb-4">
+                    <h3 id="explorer-bucket-name" class="text-3xl font-bold">Select a bucket</h3>
+                    <p id="explorer-cloud-name" class="text-gray-500"></p>
+                </div>
+                <div id="explorer-actions" class="mb-4 flex gap-4 hidden">
+                    <button id="explorer-upload-btn" class="btn btn-primary">Upload File</button>
+                </div>
+                <div id="explorer-content" class="object-list flex-grow border rounded-lg p-2 bg-gray-50">
+                    <div class="text-center text-gray-500 pt-10">Select a bucket from the left panel to view its contents.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modals -->
+    <div id="modal-backdrop" class="hidden">
+        <div id="move-modal" class="modal bg-white p-6 rounded-xl shadow-lg w-full max-w-md">
+            <h3 class="text-xl font-bold mb-4">Move File</h3>
+            <p class="mb-4">Moving: <span id="move-file-name" class="font-semibold"></span></p>
+            <div class="mb-4">
+                <label class="block font-semibold mb-1">Destination Cloud</label>
+                <select id="move-dest-cloud" class="w-full p-2 border rounded mb-2" onchange="populateDestinationBuckets()"></select>
+            </div>
+            <div class="mb-4">
+                <label class="block font-semibold mb-1">Destination Bucket</label>
+                <select id="move-dest-bucket" class="w-full p-2 border rounded mb-2"></select>
+            </div>
+            <div class="flex justify-end gap-2">
+                <button class="btn btn-secondary" onclick="closeMoveModal()">Cancel</button>
+                <button class="btn btn-primary" onclick="handleConfirmMove()">Move</button>
+            </div>
+        </div>
+        <div id="test-modal" class="modal bg-white p-6 rounded-xl shadow-lg w-full max-w-lg hidden">
+            <h3 class="text-xl font-bold mb-4">Permission Test Results</h3>
+            <p class="mb-4">Bucket: <span id="test-bucket-name" class="font-semibold"></span></p>
+            <div id="test-results" class="mb-4 space-y-2"></div>
+            <div class="flex justify-end">
+                <button class="btn btn-secondary" onclick="closeTestModal()">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast"></div>
+
+    <script>
+        // --- Global Variables ---
+        const clients = {};
+        const managedBuckets = { aws: new Set(), cf: new Set(), oci: new Set() };
+        let moveState = {};
+        let activeExplorer = { cloud: null, bucket: null };
+        
+        // --- DOM Elements ---
+        const loadBucketsBtn = document.getElementById('load-buckets-btn');
+        const consoleOutput = document.getElementById('console-output');
+        const fileUploader = document.getElementById('file-uploader');
+        
+        // --- Helper Functions ---
+        function logToConsole(message, isError = false) {
+            const timestamp = new Date().toLocaleTimeString();
+            const logEntry = document.createElement('div');
+            logEntry.className = isError ? 'text-red-400' : 'text-green-300';
+            logEntry.innerHTML = `[${timestamp}] ${message}`;
+            consoleOutput.appendChild(logEntry);
+            consoleOutput.scrollTop = consoleOutput.scrollHeight;
+        }
+
+        function showToast(message, isError = false) {
+            const toast = document.getElementById('toast');
+            toast.textContent = message;
+            toast.style.backgroundColor = isError ? '#ef4444' : '#2d3748';
+            toast.classList.add('show');
+            setTimeout(() => toast.classList.remove('show'), 3000);
+            logToConsole(message, isError);
+        }
+
+        // --- Event Listeners ---
+        loadBucketsBtn.addEventListener('click', () => {
+            logToConsole("Loading buckets from cloud services...");
+            loadAllBuckets();
+        });
+
+        document.getElementById('open-explorer-btn').addEventListener('click', openFileExplorer);
+        document.getElementById('close-explorer-btn').addEventListener('click', closeFileExplorer);
+        document.getElementById('explorer-upload-btn').addEventListener('click', () => {
+            if (activeExplorer.bucket) {
+                fileUploader.onchange = (event) => handleFileUpload(event, activeExplorer.bucket, activeExplorer.cloud);
+                fileUploader.click();
+            } else {
+                showToast('Please select a bucket first.', true);
+            }
+        });
+
+        // --- Main Functions ---
+        function loadAllBuckets() {
+            logToConsole("Loading buckets from all cloud providers...");
+            
+            // Clear any previous content
+            document.getElementById('aws-bucket-list').innerHTML = '';
+            document.getElementById('cf-bucket-list').innerHTML = '';
+            document.getElementById('oci-bucket-list').innerHTML = '';
+            
+            // Connect to AWS S3
+            const awsAccessKey = document.getElementById('aws-access-key')?.value;
+            const awsSecretKey = document.getElementById('aws-secret-key')?.value;
+            const awsRegion = document.getElementById('aws-region')?.value;
+            if (awsAccessKey && awsSecretKey && awsRegion) {
+                logToConsole("Connecting to AWS S3...");
+                loadAwsBuckets();
+            } else {
+                logToConsole("AWS credentials missing. Skipping AWS.", true);
+            }
+
+            // Connect to Cloudflare R2
+            const cfAccountId = document.getElementById('cf-account-id')?.value;
+            const cfAccessKeyId = document.getElementById('cf-access-key-id')?.value;
+            const cfSecretAccessKey = document.getElementById('cf-secret-access-key')?.value;
+            if (cfAccountId && cfAccessKeyId && cfSecretAccessKey) {
+                logToConsole("Connecting to Cloudflare R2...");
+                loadCloudflareBuckets();
+            } else {
+                logToConsole("Cloudflare credentials missing. Skipping Cloudflare.", true);
+            }
+
+            // OCI requires a backend API
+            const ociTenancy = document.getElementById('oci-tenancy-ocid')?.value;
+            const ociUser = document.getElementById('oci-user-ocid')?.value;
+            const ociCompartment = document.getElementById('oci-compartment-ocid')?.value;
+            const ociRegion = document.getElementById('oci-region')?.value;
+            const ociFingerprint = document.getElementById('oci-fingerprint')?.value;
+            if (ociTenancy && ociUser && ociCompartment && ociRegion && ociFingerprint) {
+                loadOciBuckets();
+            } else {
+                logToConsole("OCI credentials missing. Skipping OCI.", true);
+            }
+        }
+        
+
+        
+
+
+        // --- AWS S3 Logic ---
+        async function loadAwsBuckets() {
+            const accessKeyId = document.getElementById('aws-access-key').value;
+            const secretAccessKey = document.getElementById('aws-secret-key').value;
+            const region = document.getElementById('aws-region').value;
+            const bucketList = document.getElementById('aws-bucket-list');
+            const loader = document.getElementById('aws-loader');
+
+            if (!accessKeyId || !secretAccessKey || !region) {
+                showToast('Please provide all AWS credentials.', true);
+                return;
+            }
+
+            bucketList.innerHTML = '';
+            loader.classList.remove('hidden');
+            logToConsole("Connecting to AWS S3...");
+
+            try {
+                // Direct AWS S3 configuration with minimal options
+                AWS.config.update({
+                    accessKeyId: accessKeyId,
+                    secretAccessKey: secretAccessKey,
+                    region: region
+                });
+                const s3 = new AWS.S3();
+                clients.aws = s3;
+                const data = await s3.listBuckets().promise();
+                if (data.Buckets.length === 0) {
+                    bucketList.innerHTML = '<li class="text-gray-500">No buckets found.</li>';
+                    logToConsole("No AWS S3 buckets found.");
+                } else {
+                    logToConsole(`Found ${data.Buckets.length} AWS S3 buckets.`);
+                    data.Buckets.forEach(bucket => {
+                        const li = document.createElement('li');
+                        li.textContent = bucket.Name;
+                        li.className = 'bucket-item p-2 rounded-md';
+                        li.onclick = () => displayExplorerBucketContents('aws', bucket.Name);
+                        bucketList.appendChild(li);
+                        managedBuckets.aws.add(bucket.Name);
+                    });
+                }
+            } catch (err) {
+                let details = '';
+                if (err && typeof err === 'object') {
+                    details = `<pre style='white-space:pre-wrap;word-break:break-all;'>${JSON.stringify(err, null, 2)}</pre>`;
+                } else {
+                    details = String(err);
+                }
+                console.error("AWS Error:", err);
+                bucketList.innerHTML = `<li class="text-red-500">Error: ${err.message || err} <br/>${details}</li>`;
+                logToConsole(`AWS Error: ${err.message || err}\nDetails: ${details}`, true);
+                
+                // Log the error to console
+                console.error('AWS S3 Error:', err);
+            } finally {
+                loader.classList.add('hidden');
+            }
+        }
+
+        // --- Cloudflare R2 Logic ---
+        async function loadCloudflareBuckets() {
+            const accountId = document.getElementById('cf-account-id').value;
+            const accessKeyId = document.getElementById('cf-access-key-id').value;
+            const secretAccessKey = document.getElementById('cf-secret-access-key').value;
+            const bucketList = document.getElementById('cf-bucket-list');
+            const loader = document.getElementById('cf-loader');
+
+            if (!accountId || !accessKeyId || !secretAccessKey) {
+                showToast('Please provide all Cloudflare credentials.', true);
+                return;
+            }
+            
+            bucketList.innerHTML = '';
+            loader.classList.remove('hidden');
+            logToConsole("Connecting to Cloudflare R2...");
+
+            const endpoint = `https://${accountId}.r2.cloudflarestorage.com`;
+
+            try {
+                // Direct Cloudflare R2 configuration with minimal options
+                const s3 = new AWS.S3({
+                    endpoint: endpoint,
+                    accessKeyId: accessKeyId,
+                    secretAccessKey: secretAccessKey,
+                    signatureVersion: 'v4',
+                    region: 'auto',
+                    s3ForcePathStyle: true
+                });
+                clients.cf = s3;
+                const data = await s3.listBuckets().promise();
+                if (data.Buckets.length === 0) {
+                    bucketList.innerHTML = '<li class="text-gray-500">No buckets found.</li>';
+                    logToConsole("No Cloudflare R2 buckets found.");
+                } else {
+                    logToConsole(`Found ${data.Buckets.length} Cloudflare R2 buckets.`);
+                    data.Buckets.forEach(bucket => {
+                        const li = document.createElement('li');
+                        li.textContent = bucket.Name;
+                        li.className = 'bucket-item p-2 rounded-md';
+                        li.onclick = () => displayExplorerBucketContents('cf', bucket.Name);
+                        bucketList.appendChild(li);
+                        managedBuckets.cf.add(bucket.Name);
+                    });
+                }
+            } catch (err) {
+                let details = '';
+                if (err && typeof err === 'object') {
+                    details = `<pre style='white-space:pre-wrap;word-break:break-all;'>${JSON.stringify(err, null, 2)}</pre>`;
+                } else {
+                    details = String(err);
+                }
+                console.error("Cloudflare R2 Error:", err);
+                bucketList.innerHTML = `<li class="text-red-500">Error: ${err.message || err} <br/>${details}</li>`;
+                logToConsole(`Cloudflare R2 Error: ${err.message || err}\nDetails: ${details}`, true);
+                
+                // Log the error to console
+                console.error('Cloudflare R2 Error:', err);
+            } finally {
+                loader.classList.add('hidden');
+            }
+        }
+
+        // --- OCI Logic via Backend ---
+        async function loadOciBuckets() {
+            const tenancyId = document.getElementById('oci-tenancy-ocid').value;
+            const userId = document.getElementById('oci-user-ocid').value;
+            const compartmentId = document.getElementById('oci-compartment-ocid').value;
+            const configPath = document.getElementById('oci-private-key').value || 'config/oci-config';
+            const fingerprint = document.getElementById('oci-fingerprint').value;
+            const region = document.getElementById('oci-region').value;
+            const bucketList = document.getElementById('oci-bucket-list');
+            const loader = document.getElementById('oci-loader');
+
+            if (!tenancyId || !userId || !compartmentId || !fingerprint || !region) {
+                showToast('Please provide all OCI fields.', true);
+                return;
+            }
+
+            bucketList.innerHTML = '';
+            loader.classList.remove('hidden');
+
+            try {
+                const response = await fetch('/oci/listBuckets', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tenancyId, userId, compartmentId, configPath, fingerprint, region })
+                });
+
+                if (!response.ok) {
+                    throw new Error(`OCI API returned ${response.status}`);
+                }
+
+                const data = await response.json();
+                const buckets = Array.isArray(data.buckets) ? data.buckets : [];
+
+                if (buckets.length === 0) {
+                    bucketList.innerHTML = '<li class="text-gray-500">No buckets found.</li>';
+                    return;
+                }
+
+                buckets.forEach((bucket) => {
+                    const bucketName = bucket.name || bucket.Name;
+                    const li = document.createElement('li');
+                    li.textContent = bucketName;
+                    li.className = 'bucket-item p-2 rounded-md';
+                    li.onclick = () => displayExplorerBucketContents('oci', bucketName);
+                    bucketList.appendChild(li);
+                    managedBuckets.oci.add(bucketName);
+                });
+            } catch (error) {
+                bucketList.innerHTML = `<li class="text-red-500">Error: ${error.message}</li>`;
+                logToConsole(`OCI Error: ${error.message}`, true);
+            } finally {
+                loader.classList.add('hidden');
+            }
+        }
+
+        // --- File Explorer Functions ---
+        function openFileExplorer() {
+            logToConsole("Opening file explorer...");
+            // First, connect to all clouds to get clients
+            getClient('aws');
+            getClient('cf');
+            getClient('oci');
+            renderExplorerNav();
+            document.getElementById('file-explorer').classList.add('open');
+        }
+
+        function closeFileExplorer() {
+            document.getElementById('file-explorer').classList.remove('open');
+            logToConsole("File explorer closed.");
+        }
+
+        function renderExplorerNav() {
+            const nav = document.getElementById('explorer-nav');
+            nav.innerHTML = '';
+            ['aws', 'cf', 'oci'].forEach(cloud => {
+                const client = getClient(cloud);
+                if (!client && cloud !== 'oci') return; // Skip if not configured, except for OCI
+
+                const cloudDiv = document.createElement('div');
+                cloudDiv.innerHTML = `<h4 class="text-lg font-semibold uppercase">${cloud}</h4>`;
+                
+                const bucketList = document.createElement('ul');
+                bucketList.className = 'pl-2 space-y-1';
+                
+                // Add buckets from managedBuckets
+                if (managedBuckets[cloud].size > 0) {
+                    managedBuckets[cloud].forEach(bucketName => {
+                        const li = document.createElement('li');
+                        li.className = 'p-2 rounded-md cursor-pointer hover:bg-gray-300';
+                        li.textContent = bucketName;
+                        li.onclick = () => displayExplorerBucketContents(cloud, bucketName);
+                        bucketList.appendChild(li);
+                    });
+                }
+                
+                // Add "Add Bucket" functionality
+                const addBucketDiv = document.createElement('div');
+                addBucketDiv.className = 'flex gap-2 my-2';
+                const inputId = `${cloud}-explorer-bucket-input`;
+                const placeholder = cloud === 'oci' ? 'Compartment OCID' : 'Bucket Name';
+                addBucketDiv.innerHTML = `
+                    <input id="${inputId}" type="text" placeholder="${placeholder}" class="flex-grow p-1 border rounded bg-white text-sm">
+                    <button class="btn btn-primary text-xs manage-btn" data-cloud="${cloud}">Add</button>
+                `;
+                cloudDiv.appendChild(addBucketDiv);
+                cloudDiv.appendChild(bucketList);
+                nav.appendChild(cloudDiv);
+            });
+        }
+
+        async function displayExplorerBucketContents(cloud, bucketName) {
+            activeExplorer = { cloud, bucket: bucketName };
+            document.getElementById('explorer-bucket-name').textContent = bucketName;
+            document.getElementById('explorer-cloud-name').textContent = `in ${cloud.toUpperCase()}`;
+            document.getElementById('explorer-actions').classList.remove('hidden');
+
+            const contentDiv = document.getElementById('explorer-content');
+            contentDiv.innerHTML = '<div class="text-center pt-10">Loading objects...</div>';
+            logToConsole(`Loading objects from ${cloud.toUpperCase()} bucket: ${bucketName}...`);
+            
+            const client = getClient(cloud);
+            try {
+                let objects = [];
+                if (cloud === 'aws' || cloud === 'cf') {
+                    const data = await client.listObjectsV2({ Bucket: bucketName }).promise();
+                    objects = data.Contents ? data.Contents.map(c => c.Key) : [];
+                } else if (cloud === 'oci') {
+                    const payload = {
+                        tenancyId: document.getElementById('oci-tenancy-ocid').value,
+                        userId: document.getElementById('oci-user-ocid').value,
+                        compartmentId: document.getElementById('oci-compartment-ocid').value,
+                        configPath: document.getElementById('oci-private-key').value || 'config/oci-config',
+                        fingerprint: document.getElementById('oci-fingerprint').value,
+                        region: document.getElementById('oci-region').value,
+                        bucketName
+                    };
+                    const response = await fetch('/oci/listObjects', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    if (!response.ok) {
+                        throw new Error(`OCI API returned ${response.status}`);
+                    }
+                    const data = await response.json();
+                    objects = Array.isArray(data.objects) ? data.objects.map((o) => o.name || o.Key) : [];
+                }
+
+                if (objects.length === 0) {
+                    contentDiv.innerHTML = '<div class="text-center text-gray-500 pt-10">Bucket is empty.</div>';
+                    logToConsole(`No objects found in ${bucketName}.`);
+                } else {
+                    logToConsole(`Found ${objects.length} objects in ${bucketName}.`);
+                    contentDiv.innerHTML = objects.map(key => `
+                        <div class="flex justify-between items-center text-sm p-2 hover:bg-gray-200 rounded">
+                            <span class="truncate pr-2" title="${key}">${key}</span>
+                            ${cloud === 'oci'
+                                ? '<div class="text-xs text-gray-500">Read only</div>'
+                                : `<div class="flex-shrink-0 flex gap-2">
+                                    <button class="btn btn-warning text-xs px-2 py-1 move-btn" data-cloud="${cloud}" data-bucket="${bucketName}" data-key="${key}">Move</button>
+                                    <button class="btn btn-danger text-xs px-2 py-1 delete-btn" data-cloud="${cloud}" data-bucket="${bucketName}" data-key="${key}">Delete</button>
+                                  </div>`
+                            }
+                        </div>
+                    `).join('');
+                }
+            } catch (err) {
+                contentDiv.innerHTML = `<div class="text-center text-red-500 pt-10"><strong>Error:</strong> ${err.message}.<br/>Please check permissions and CORS policies.</div>`;
+                logToConsole(`Error loading objects: ${err.message}`, true);
+            }
+        }
+
+        // --- Event Delegation ---
+        document.addEventListener('click', function(e) {
+            // --- Manage Button (Explorer) ---
+            if (e.target.classList.contains('manage-btn') && e.target.closest('#file-explorer')) {
+                 const cloud = e.target.dataset.cloud;
+                 const inputId = `${cloud}-explorer-bucket-input`;
+                 const bucketName = document.getElementById(inputId).value.trim();
+                 if(!bucketName) return;
+
+                 const bucketList = e.target.closest('div').nextElementSibling;
+                 const li = document.createElement('li');
+                 li.className = 'p-2 rounded-md cursor-pointer hover:bg-gray-300';
+                 li.textContent = bucketName;
+                 li.onclick = () => displayExplorerBucketContents(cloud, bucketName);
+                 bucketList.appendChild(li);
+                 document.getElementById(inputId).value = '';
+                 managedBuckets[cloud].add(bucketName);
+                 logToConsole(`Added ${bucketName} to ${cloud.toUpperCase()} managed buckets.`);
+            }
+
+            // --- Delete Button ---
+            if (e.target.classList.contains('delete-btn')) {
+                const bucketName = e.target.dataset.bucket;
+                const cloud = e.target.dataset.cloud;
+                const key = e.target.dataset.key;
+                if (confirm(`Are you sure you want to delete "${key}"?`)) {
+                    handleDeleteObject(bucketName, key, cloud);
+                }
+            }
+            
+            // --- Move Button ---
+            if (e.target.classList.contains('move-btn')) {
+                moveState.sourceCloud = e.target.dataset.cloud;
+                moveState.sourceBucket = e.target.dataset.bucket;
+                moveState.sourceKey = e.target.dataset.key;
+                openMoveModal();
+            }
+        });
+
+        // --- File Operations ---
+        async function handleDeleteObject(bucketName, key, cloud) {
+            logToConsole(`Deleting ${key} from ${cloud.toUpperCase()} bucket: ${bucketName}...`);
+
+            if (cloud === 'oci') {
+                showToast('OCI delete is not supported in this web client.', true);
+                return;
+            }
+            
+            // Real mode
+            const client = getClient(cloud);
+            try {
+                if (cloud === 'aws' || cloud === 'cf') {
+                    await client.deleteObject({ Bucket: bucketName, Key: key }).promise();
+                } else if (cloud === 'oci') {
+                    const namespace = await client.getNamespace({});
+                    await client.deleteObject({ namespaceName: namespace.value, bucketName: bucketName, objectName: key });
+                }
+                showToast(`Successfully deleted "${key}"!`);
+                // Refresh explorer if it's showing the current bucket
+                if (document.getElementById('file-explorer').classList.contains('open') && activeExplorer.bucket === bucketName) {
+                    displayExplorerBucketContents(cloud, bucketName);
+                }
+            } catch (err) {
+                showToast(`Delete failed: ${err.message}`, true);
+            }
+        }
+        
+        async function handleFileUpload(event, bucketName, cloud) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            if (cloud === 'oci') {
+                showToast('OCI upload is not supported in this web client.', true);
+                fileUploader.value = '';
+                return;
+            }
+            
+            logToConsole(`Uploading ${file.name} to ${cloud.toUpperCase()} bucket: ${bucketName}...`);
+            
+            // Real mode
+            const client = getClient(cloud);
+            try {
+                showToast(`Uploading "${file.name}"...`);
+                if (cloud === 'aws' || cloud === 'cf') {
+                    await client.putObject({ Bucket: bucketName, Key: file.name, Body: file, ContentType: file.type }).promise();
+                } else if (cloud === 'oci') {
+                    const namespace = await client.getNamespace({});
+                    await client.putObject({ namespaceName: namespace.value, bucketName: bucketName, objectName: file.name, putObjectBody: file, contentLength: file.size });
+                }
+                showToast(`Successfully uploaded "${file.name}"!`);
+                // Refresh explorer if it's showing the current bucket
+                if (document.getElementById('file-explorer').classList.contains('open') && activeExplorer.bucket === bucketName) {
+                    displayExplorerBucketContents(cloud, bucketName);
+                }
+            } catch (err) {
+                showToast(`Upload failed: ${err.message}`, true);
+            } finally {
+                fileUploader.value = '';
+            }
+        }
+
+        // --- Client Management ---
+        function getClient(cloud) {
+            if (clients[cloud]) return clients[cloud];
+            
+            if (cloud === 'aws') {
+                const creds = {
+                    accessKeyId: document.getElementById('aws-access-key').value,
+                    secretAccessKey: document.getElementById('aws-secret-key').value,
+                    region: document.getElementById('aws-region').value
+                };
+                if (!creds.accessKeyId || !creds.secretAccessKey || !creds.region) return null;
+                clients.aws = new AWS.S3(creds);
+                return clients.aws;
+            }
+            
+            if (cloud === 'cf') {
+                const creds = {
+                    accountId: document.getElementById('cf-account-id').value,
+                    accessKeyId: document.getElementById('cf-access-key-id').value,
+                    secretAccessKey: document.getElementById('cf-secret-access-key').value
+                };
+                if (!creds.accountId || !creds.accessKeyId || !creds.secretAccessKey) return null;
+                const endpoint = `https://${creds.accountId}.r2.cloudflarestorage.com`;
+                clients.cf = new AWS.S3({
+                    endpoint,
+                    accessKeyId: creds.accessKeyId,
+                    secretAccessKey: creds.secretAccessKey,
+                    signatureVersion: 'v4',
+                    region: 'auto'
+                });
+                return clients.cf;
+            }
+            
+            if (cloud === 'oci') {
+                clients.oci = {
+                    tenancyId: document.getElementById('oci-tenancy-ocid').value,
+                    userId: document.getElementById('oci-user-ocid').value,
+                    compartmentId: document.getElementById('oci-compartment-ocid').value,
+                    region: document.getElementById('oci-region').value,
+                    fingerprint: document.getElementById('oci-fingerprint').value
+                };
+                return clients.oci;
+            }
+            
+            return null;
+        }
+
+        // --- Move Logic ---
+        function openMoveModal() {
+            document.getElementById('modal-backdrop').classList.remove('hidden');
+            document.getElementById('move-modal').classList.remove('hidden');
+            document.getElementById('test-modal').classList.add('hidden');
+            document.getElementById('move-file-name').textContent = moveState.sourceKey;
+            
+            const destCloudSelect = document.getElementById('move-dest-cloud');
+            destCloudSelect.innerHTML = '';
+            const availableClouds = ['aws', 'cf', 'oci'];
+            
+            availableClouds.filter(c => c !== moveState.sourceCloud).forEach(c => {
+                 const option = document.createElement('option');
+                 option.value = c;
+                 option.textContent = c.toUpperCase();
+                 destCloudSelect.appendChild(option);
+            });
+
+            populateDestinationBuckets();
+            logToConsole(`Opening move modal for ${moveState.sourceKey} from ${moveState.sourceCloud.toUpperCase()}`);
+        }
+
+        function closeMoveModal() {
+            document.getElementById('modal-backdrop').classList.add('hidden');
+            document.getElementById('move-modal').classList.add('hidden');
+            moveState = {};
+        }
+
+        function populateDestinationBuckets() {
+            const destCloud = document.getElementById('move-dest-cloud').value;
+            const destBucketSelect = document.getElementById('move-dest-bucket');
+            destBucketSelect.innerHTML = '<option>Loading buckets...</option>';
+            
+            const bucketsToDisplay = Array.from(managedBuckets[destCloud]);
+            
+            if (bucketsToDisplay.length === 0) {
+                destBucketSelect.innerHTML = '<option>No destination buckets managed.</option>';
+                return;
+            }
+            
+            destBucketSelect.innerHTML = bucketsToDisplay.map(b => `<option value="${b}">${b}</option>`).join('');
+        }
+
+        async function handleConfirmMove() {
+            const destCloud = document.getElementById('move-dest-cloud').value;
+            const destBucket = document.getElementById('move-dest-bucket').value;
+
+            if (!destBucket || destBucket.startsWith('No destination')) {
+                showToast('Please select a valid destination bucket.', true);
+                return;
+            }
+
+            const { sourceCloud, sourceBucket, sourceKey } = moveState;
+            showToast(`Moving "${sourceKey}" from ${sourceCloud.toUpperCase()} to ${destCloud.toUpperCase()}...`);
+            closeMoveModal();
+
+            try {
+                const sourceClient = getClient(sourceCloud);
+                let sourceObjectBody, sourceObjectContentType;
+
+                // 1. Get object from source
+                if(sourceCloud === 'aws' || sourceCloud === 'cf') {
+                    const sourceObject = await sourceClient.getObject({ Bucket: sourceBucket, Key: sourceKey }).promise();
+                    sourceObjectBody = sourceObject.Body;
+                    sourceObjectContentType = sourceObject.ContentType;
+                } else if (sourceCloud === 'oci') {
+                    // OCI browser move not supported
+                    showToast('Move from OCI is not supported in browser.', true);
+                    return;
+                }
+
+                // 2. Put object to destination
+                const destClient = getClient(destCloud);
+                if(destCloud === 'aws' || destCloud === 'cf') {
+                    await destClient.putObject({
+                        Bucket: destBucket,
+                        Key: sourceKey,
+                        Body: sourceObjectBody,
+                        ContentType: sourceObjectContentType
+                    }).promise();
+                } else if (destCloud === 'oci') {
+                    showToast('Move to OCI is not supported in browser.', true);
+                    return;
+                }
+
+                // 3. Delete source object (true move)
+                await sourceClient.deleteObject({ Bucket: sourceBucket, Key: sourceKey }).promise();
+
+                showToast(`Successfully moved "${sourceKey}"!`);
+
+                // Refresh explorer if it's showing the destination bucket
+                if (document.getElementById('file-explorer').classList.contains('open') && activeExplorer.bucket === destBucket) {
+                    displayExplorerBucketContents(destCloud, destBucket);
+                }
+                // Refresh explorer if it's showing the source bucket
+                if (document.getElementById('file-explorer').classList.contains('open') && activeExplorer.bucket === sourceBucket) {
+                    displayExplorerBucketContents(sourceCloud, sourceBucket);
+                }
+            } catch (err) {
+                showToast(`Move failed: ${err.message}`, true);
+                console.error("Move Error:", err);
+            }
+        }
+
+        // --- Test Modal Functions ---
+        function openTestModal(bucketName, results) {
+            document.getElementById('modal-backdrop').classList.remove('hidden');
+            document.getElementById('test-modal').classList.remove('hidden');
+            document.getElementById('move-modal').classList.add('hidden');
+            document.getElementById('test-bucket-name').textContent = bucketName;
+            
+            document.getElementById('test-results').innerHTML = results.map(r => `
+                <div class="flex items-center">
+                    <div class="px-2 py-1 rounded text-xs mr-2 ${r.success ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}">
+                        ${r.success ? 'PASS' : 'FAIL'}
+                    </div>
+                    <span class="font-medium">${r.action}</span>
+                </div>
+                ${!r.success ? `<div class="ml-11 text-xs text-gray-500 pb-2 border-l-2 border-gray-200 pl-2">${r.error}</div>` : ''}
+            `).join('');
+        }
+
+        function closeTestModal() {
+            document.getElementById('modal-backdrop').classList.add('hidden');
+            document.getElementById('test-modal').classList.add('hidden');
+        }
+        
+        async function handleTestPermissions(bucketName, cloud) {
+            if (cloud === 'oci') {
+                showToast('OCI permission test is not supported in this web client.', true);
+                return;
+            }
+
+            const client = getClient(cloud);
+            if (!client) {
+                showToast(`Please connect to ${cloud.toUpperCase()} first.`, true);
+                return;
+            }
+            
+            showToast(`Testing permissions for ${bucketName}...`);
+            const results = [];
+            const testKey = `permissions-test-${Date.now()}.txt`;
+            
+            // 1. Test ListBucket
+            try {
+                await client.listObjectsV2({ Bucket: bucketName, MaxKeys: 1 }).promise();
+                results.push({ action: 'List Objects (s3:ListBucket)', success: true });
+            } catch (err) {
+                results.push({ action: 'List Objects (s3:ListBucket)', success: false, error: err.message });
+                openTestModal(bucketName, results);
+                return; // Stop if we can't even list
+            }
+
+            // 2. Test PutObject
+            try {
+                await client.putObject({ Bucket: bucketName, Key: testKey, Body: 'test' }).promise();
+                results.push({ action: 'Write Object (s3:PutObject)', success: true });
+            } catch (err) {
+                results.push({ action: 'Write Object (s3:PutObject)', success: false, error: err.message });
+            }
+
+            // 3. Test GetObject
+            try {
+                  await client.getObject({ Bucket: bucketName, Key: testKey }).promise();
+                 results.push({ action: 'Read Object (s3:GetObject)', success: true });
+            } catch (err) {
+                 results.push({ action: 'Read Object (s3:GetObject)', success: false, error: err.message });
+            }
+
+            // 4. Test DeleteObject
+            try {
+                  await client.deleteObject({ Bucket: bucketName, Key: testKey }).promise();
+                 results.push({ action: 'Delete Object (s3:DeleteObject)', success: true });
+            } catch (err) {
+                 results.push({ action: 'Delete Object (s3:DeleteObject)', success: false, error: err.message });
+            }
+
+            openTestModal(bucketName, results);
+        }
+
+        // Initialize console with welcome message
+        logToConsole("Welcome to Multi-Cloud Storage Dashboard. Ready to connect to cloud providers.");
+    </script>
+</body>
+</html>
